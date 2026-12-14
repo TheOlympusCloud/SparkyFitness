@@ -90,6 +90,7 @@
     <string name="common_retry">Retry</string>
     <string name="common_close">Close</string>
     <string name="keypad_backspace">Delete</string>
+    <string name="number_wheel_type_value">Type a value</string>
     <string name="stepper_decrease_weight">Decrease weight</string>
     <string name="stepper_increase_weight">Increase weight</string>
     <string name="stepper_decrease_weight_by_5">Decrease weight by 5</string>
@@ -409,7 +410,6 @@
     <string name="workout_new_field_added">ADDED</string>
     <string name="workout_new_field_assisted">ASSISTED</string>
     <string name="workout_new_field_reps">REPS</string>
-    <string name="workout_new_rotary_hint">Turn to adjust · tap again to type</string>
     <string name="workout_new_field_distance">DISTANCE</string>
     <string name="workout_new_field_hold">HOLD</string>
     <string name="workout_new_field_time">TIME</string>

@@ -46,51 +46,28 @@ object WeightRounding {
   }
 }
 
+/** The numbers a wheel offers: [min] to [max] in steps of [step]. */
+data class WheelRange(val min: Double, val max: Double, val step: Double) {
+  val count: Int = Math.round((max - min) / step).toInt() + 1
+
+  fun valueAt(index: Int): Double = round((min + index * step) * 1_000_000.0) / 1_000_000.0
+
+  /** The option nearest [value], clamped into the range. */
+  fun indexOf(value: Double): Int = Math.round((value - min) / step).toInt().coerceIn(0, count - 1)
+}
+
 /**
- * A set value the bezel or crown adjusts in the new workout view, with the Apple Watch's steps
- * and limits (`stepSize` / `maxValue` / `minValue` in `WorkoutView.swift`): 0.5 of the display
- * unit for weight, one rep, 5 m or yd of carry distance.
+ * The wheel for a set's `weight`, `reps` or `distance` (in the display unit), with the Apple
+ * Watch crown's steps and limits (`stepSize` / `maxValue` / `minValue` in `WorkoutView.swift`):
+ * 0.5 for weight, one rep, 5 m or yd; a bodyweight set's weight may be an assistance below zero.
  */
-enum class RotarySetField(val key: String, private val step: Double) {
-  WEIGHT("weight", 0.5),
-  REPS("reps", 1.0),
-  DISTANCE("distance", 5.0);
-
-  private fun cap(lbs: Boolean): Double = when (this) {
-    WEIGHT -> if (lbs) 1500.0 else 700.0
-    REPS -> 200.0
-    DISTANCE -> 5000.0
+fun setValueWheel(field: String, lbs: Boolean, bodyweight: Boolean): WheelRange = when (field) {
+  "weight" -> {
+    val cap = if (lbs) 1500.0 else 700.0
+    WheelRange(if (bodyweight) -cap else 0.0, cap, 0.5)
   }
-
-  /**
-   * [values] with this field moved by [steps] (+ clockwise), or null when it cannot move. The
-   * result lands on a whole step of the shown number (weight as the phone rounds it, distance to
-   * a tenth of [carryPerKm] units); a bodyweight set's weight may go below zero (assistance);
-   * a stored number above the cap stays until turned down.
-   */
-  fun stepIn(
-    values: SetValues,
-    steps: Int,
-    unit: WeightUnit,
-    carryPerKm: Double,
-    bodyweight: Boolean
-  ): SetValues? {
-    val shown = when (this) {
-      WEIGHT -> values.weightKg?.let { unit.displayedFromKg(it) }
-      REPS -> values.reps
-      DISTANCE -> values.distanceKm?.let { round(it * carryPerKm * 10.0) / 10.0 }
-    } ?: 0.0
-    val cap = cap(unit == WeightUnit.LBS)
-    val floor = if (this == WEIGHT && bodyweight) -cap else 0.0
-    val wholeSteps = Math.round((shown + steps * step) / step).toDouble()
-    val next = round((wholeSteps * step).coerceIn(floor, max(cap, shown)) * 100.0) / 100.0
-    if (abs(next - shown) < 1e-9) return null
-    return when (this) {
-      WEIGHT -> values.copy(weightKg = unit.toKg(next))
-      REPS -> values.copy(reps = next)
-      DISTANCE -> values.copy(distanceKm = next / carryPerKm)
-    }
-  }
+  "distance" -> WheelRange(0.0, 5000.0, 5.0)
+  else -> WheelRange(0.0, 200.0, 1.0)
 }
 
 /**

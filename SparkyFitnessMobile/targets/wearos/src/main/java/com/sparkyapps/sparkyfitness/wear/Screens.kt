@@ -129,6 +129,8 @@ import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.ListHeaderDefaults
 import androidx.wear.compose.material3.ListSubHeader
 import androidx.wear.compose.material3.MaterialTheme
+import androidx.wear.compose.material3.Picker
+import androidx.wear.compose.material3.PickerDefaults
 import androidx.wear.compose.material3.ProgressIndicatorDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.ScrollIndicator
@@ -136,6 +138,7 @@ import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
+import androidx.wear.compose.material3.rememberPickerState
 import androidx.wear.compose.ui.tooling.preview.WearPreviewDevices
 import androidx.wear.compose.ui.tooling.preview.WearPreviewFontScales
 import com.SparkyApps.SparkyFitnessMobile.R
@@ -1383,13 +1386,20 @@ fun WeightEntryPage(store: CheckInStore, isCurrentPage: Boolean = true) {
 
   if (showKeypadFor != null) {
     val mode = showKeypadFor!!
-    WatchKeypadSheet(
+    WatchNumberSheet(
       title = if (mode == "weight") {
         stringResource(R.string.weight_keypad_title, unit.suffix)
       } else {
         stringResource(R.string.weight_body_fat_title)
       },
       initialValue = if (mode == "weight") draftWeight else draftBodyFat,
+      // The same limits CheckInStore clamps to, a tenth at a time.
+      range = when {
+        mode != "weight" -> WheelRange(2.0, 65.0, 0.1)
+        unit == WeightUnit.KG -> WheelRange(20.0, 300.0, 0.1)
+        else -> WheelRange(44.0, 660.0, 0.1)
+      },
+      format = { String.format(Locale.getDefault(), "%.1f", it) },
       allowDecimal = true,
       onConfirm = { v ->
         if (mode == "weight") store.setDraftWeight(v) else store.setDraftBodyFat(v)
@@ -1791,6 +1801,129 @@ fun WatchKeypadSheet(
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.clickable { onCancel() }
     )
+  }
+}
+
+/**
+ * Picks a number on a wheel turned by the bezel, the crown or a swipe, like Hevy's weight and reps
+ * pickers. The keypad button types an exact value instead, and [startWithKeypad] opens on the
+ * keypad. A wheel left where it opened keeps [initialValue], even one that is not on a step.
+ */
+@Composable
+fun WatchNumberSheet(
+  title: String,
+  initialValue: Double,
+  range: WheelRange,
+  format: (Double) -> String,
+  allowDecimal: Boolean,
+  allowNegative: Boolean = false,
+  allowZero: Boolean = false,
+  startWithKeypad: Boolean = false,
+  onConfirm: (Double) -> Unit,
+  onCancel: () -> Unit
+) {
+  var typing by remember { mutableStateOf(startWithKeypad) }
+  var typedStart by remember { mutableDoubleStateOf(initialValue) }
+  if (typing) {
+    WatchKeypadSheet(
+      title = title,
+      initialValue = typedStart,
+      allowDecimal = allowDecimal,
+      allowNegative = allowNegative,
+      allowZero = allowZero,
+      onConfirm = onConfirm,
+      // Cancel goes back to the wheel the keypad was opened from.
+      onCancel = if (startWithKeypad) onCancel else ({ typing = false })
+    )
+    return
+  }
+
+  val initialIndex = remember(range, initialValue) { range.indexOf(initialValue) }
+  val state = rememberPickerState(range.count, initialIndex, shouldRepeatOptions = false)
+  val focusRequester = remember { FocusRequester() }
+  LaunchedEffect(Unit) {
+    try {
+      focusRequester.requestFocus()
+    } catch (_: Throwable) {}
+  }
+  fun picked(): Double =
+    if (state.selectedOptionIndex == initialIndex) initialValue else range.valueAt(state.selectedOptionIndex)
+
+  Column(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(Color.Black)
+      .padding(horizontal = 10.dp, vertical = 16.dp),
+    horizontalAlignment = Alignment.CenterHorizontally
+  ) {
+    Text(
+      text = title,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1
+    )
+    Picker(
+      state = state,
+      contentDescription = { format(range.valueAt(state.selectedOptionIndex)) },
+      modifier = Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .rotaryScrollable(PickerDefaults.rotarySnapBehavior(state), focusRequester),
+      gradientColor = Color.Black,
+      rotaryScrollableBehavior = null
+    ) { index ->
+      Text(
+        text = format(range.valueAt(index)),
+        style = MaterialTheme.typography.displayMedium,
+        fontWeight = FontWeight.Bold,
+        color = if (index == selectedOptionIndex) {
+          MaterialTheme.colorScheme.onSurface
+        } else {
+          MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        maxLines = 1
+      )
+    }
+    Row(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      val surface = MaterialTheme.colorScheme.surfaceContainer
+      val onSurface = MaterialTheme.colorScheme.onSurface
+      WheelSheetButton(Icons.Rounded.Close, stringResource(R.string.common_cancel), surface, onSurface) {
+        onCancel()
+      }
+      WheelSheetButton(Icons.Rounded.Dialpad, stringResource(R.string.number_wheel_type_value), surface, onSurface) {
+        typedStart = picked()
+        typing = true
+      }
+      WheelSheetButton(Icons.Rounded.Check, stringResource(R.string.common_done), SparkyColors.Green, Color.Black) {
+        onConfirm(picked())
+      }
+    }
+  }
+}
+
+@Composable
+private fun WheelSheetButton(
+  icon: ImageVector,
+  description: String,
+  background: Color,
+  tint: Color,
+  onClick: () -> Unit
+) {
+  Box(
+    modifier = Modifier
+      .size(36.dp)
+      .clip(CircleShape)
+      .background(background)
+      .clickable {
+        Haptics.click()
+        onClick()
+      },
+    contentAlignment = Alignment.Center
+  ) {
+    Icon(imageVector = icon, contentDescription = description, tint = tint, modifier = Modifier.size(18.dp))
   }
 }
 

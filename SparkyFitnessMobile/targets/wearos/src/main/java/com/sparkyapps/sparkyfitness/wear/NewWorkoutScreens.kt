@@ -477,12 +477,15 @@ fun NewActiveWorkoutView(
         "distance" -> stringResource(R.string.run_keypad_distance, carrySuffix)
         else -> stringResource(R.string.workout_keypad_reps)
       }
-      WatchKeypadSheet(
+      WatchNumberSheet(
         title = titleStr,
         initialValue = initialVal,
+        range = setValueWheel(field, unit == WeightUnit.LBS, currentStep.bodyweight),
+        format = setValueFormat(field, currentStep.bodyweight),
         allowDecimal = field != "reps",
         allowNegative = field == "weight" && currentStep.bodyweight,
         allowZero = field == "weight" && currentStep.bodyweight,
+        startWithKeypad = watchCtx.effectiveSetInputIsKeypad,
         onConfirm = { entered ->
           when (field) {
             "weight" -> workoutStore.setValue(currentStep.setId, weightKg = unit.toKg(entered), notifyPhone = true)
@@ -796,51 +799,10 @@ private fun NewWorkoutSetScreen(
   val isHoldRunning = currentStep != null && holdSetId == currentStep.setId && holdEndsAtMs != null
   val stepTint = currentStep?.supersetRun?.let { SetSupersetPalette.tint(it) } ?: SetTint.Blue
 
-  val tilesShown = currentStep != null && !isResting && !isGetReady && !isHoldRunning
-  val crown = remember(currentStep?.setId) { currentStep?.let { CrownEdit(it.setId) } }
-  DisposableEffect(crown) {
-    onDispose { crown?.end(workoutStore) }
-  }
-  LaunchedEffect(isPageActive, tilesShown) {
-    if (!isPageActive || !tilesShown) crown?.end(workoutStore)
-  }
-  // Each change is kept on the watch; the phone hears the value once the wearer pauses, as the
-  // keypad's edit is sent once, because every edit makes the phone echo the whole workout back.
-  LaunchedEffect(crown, crown?.unsent) {
-    if ((crown?.unsent ?: 0) > 0) {
-      delay(1500L)
-      crown?.send(workoutStore)
-    }
-  }
-  val onTileTap: (RotarySetField) -> Unit = { field ->
-    when {
-      crown == null -> Unit
-      watchCtx.effectiveSetInputIsKeypad -> onEditField(field.key)
-      crown.field == field -> {
-        crown.end(workoutStore)
-        onEditField(field.key)
-      }
-      else -> {
-        crown.end(workoutStore)
-        crown.field = field
-      }
-    }
-  }
-
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .wearRotaryStepper(
-        isCurrentPage = isPageActive,
-        pixelsPerStep = if (crown?.field != null) 24f else ROTARY_PAGE_PIXELS
-      ) { steps ->
-        val field = crown?.field
-        if (crown != null && field != null && currentStep != null) {
-          if (workoutStore.stepSetValue(currentStep, field, steps)) crown.unsent += 1
-        } else {
-          onPageStep(steps)
-        }
-      }
+      .wearRotaryStepper(isPageActive, ROTARY_PAGE_PIXELS, onPageStep)
       .padding(horizontal = 16.dp)
       .padding(top = 30.dp, bottom = 24.dp),
     horizontalAlignment = Alignment.CenterHorizontally
@@ -1004,8 +966,7 @@ private fun NewWorkoutSetScreen(
               fill = if (standardTiles) SetTint.Blue.tile else SetTint.Blue.mixed(0.26f),
               showBadge = standardTiles,
               modifier = Modifier.weight(1f),
-              selected = crown?.field == RotarySetField.WEIGHT,
-              onClick = { onTileTap(RotarySetField.WEIGHT) }
+              onClick = { onEditField("weight") }
             )
           }
           when {
@@ -1062,8 +1023,7 @@ private fun NewWorkoutSetScreen(
                 fill = SetTint.Blue.mixed(0.26f),
                 showBadge = false,
                 modifier = Modifier.weight(1f),
-                selected = crown?.field == RotarySetField.DISTANCE,
-                onClick = { onTileTap(RotarySetField.DISTANCE) }
+                onClick = { onEditField("distance") }
               )
             }
             else -> {
@@ -1074,20 +1034,10 @@ private fun NewWorkoutSetScreen(
                 fill = if (standardTiles) SetTint.Blue.tile else SetTint.Blue.mixed(0.26f),
                 showBadge = standardTiles,
                 modifier = Modifier.weight(1f),
-                selected = crown?.field == RotarySetField.REPS,
-                onClick = { onTileTap(RotarySetField.REPS) }
+                onClick = { onEditField("reps") }
               )
             }
           }
-        }
-        if (crown?.field != null) {
-          Text(
-            text = stringResource(R.string.workout_new_rotary_hint),
-            fontSize = 9.sp,
-            color = SetTint.Grey,
-            maxLines = 1,
-            modifier = Modifier.padding(top = 3.dp)
-          )
         }
 
         Spacer(Modifier.weight(1f))
@@ -1115,7 +1065,6 @@ private fun NewWorkoutSetScreen(
               .clip(CircleShape)
               .background(if (isCompleted) SetTint.Orange.copy(alpha = 0.22f) else SetTint.Blue.color)
               .clickable {
-                crown?.end(workoutStore)
                 if (isCompleted) {
                   workoutStore.uncompleteStep(currentStep)
                 } else {
@@ -1307,54 +1256,6 @@ private fun WorkoutTopLine(
   }
 }
 
-/**
- * The set value the bezel or crown is adjusting on the set page, and how many changes the phone
- * has not heard yet.
- */
-private class CrownEdit(val setId: String) {
-  var field by mutableStateOf<RotarySetField?>(null)
-  var unsent by mutableIntStateOf(0)
-
-  fun send(store: WorkoutSessionStore) {
-    val f = field ?: return
-    if (unsent == 0) return
-    unsent = 0
-    val values = store.steps.value.firstOrNull { it.setId == setId }?.let { store.valuesFor(it) } ?: return
-    store.setValue(
-      setId = setId,
-      weightKg = values.weightKg.takeIf { f == RotarySetField.WEIGHT },
-      reps = values.reps.takeIf { f == RotarySetField.REPS },
-      distanceKm = values.distanceKm.takeIf { f == RotarySetField.DISTANCE },
-      notifyPhone = true
-    )
-  }
-
-  fun end(store: WorkoutSessionStore) {
-    send(store)
-    field = null
-  }
-}
-
-/** One bezel or crown step of a set value, kept on the watch. False when it cannot move. */
-private fun WorkoutSessionStore.stepSetValue(step: WorkoutStep, field: RotarySetField, steps: Int): Boolean {
-  val next = field.stepIn(
-    values = valuesFor(step),
-    steps = steps,
-    unit = weightUnit,
-    carryPerKm = if (usesMiles) 1093.6133 else 1000.0,
-    bodyweight = step.bodyweight
-  ) ?: return false
-  setValue(
-    setId = step.setId,
-    weightKg = next.weightKg.takeIf { field == RotarySetField.WEIGHT },
-    reps = next.reps.takeIf { field == RotarySetField.REPS },
-    distanceKm = next.distanceKm.takeIf { field == RotarySetField.DISTANCE },
-    notifyPhone = false
-  )
-  Haptics.click()
-  return true
-}
-
 @Composable
 private fun ValueTile(
   label: String,
@@ -1363,8 +1264,6 @@ private fun ValueTile(
   fill: Color,
   showBadge: Boolean,
   modifier: Modifier = Modifier,
-  /** The bezel or crown is adjusting this value. */
-  selected: Boolean = false,
   onClick: () -> Unit
 ) {
   Box(
@@ -1372,8 +1271,6 @@ private fun ValueTile(
       .height(54.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(fill)
-      .then(if (selected) Modifier.border(2.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier)
-      .semantics { this.selected = selected }
       .clickable {
         Haptics.click()
         onClick()
@@ -2613,7 +2510,6 @@ private fun EditPreviousSetOverlay(
   var draftDistanceKm by remember { mutableStateOf<Double?>(null) }
   var draftSetId by remember { mutableStateOf<String?>(null) }
   var editingField by remember { mutableStateOf<String?>(null) }
-  var crownField by remember(selectedId) { mutableStateOf<RotarySetField?>(null) }
 
   // Reconcile if a set was unlogged externally
   LaunchedEffect(logged) {
@@ -2668,16 +2564,19 @@ private fun EditPreviousSetOverlay(
       "distance" -> ((curDistKm ?: 0.05) * carryFactor * 10.0).roundToInt() / 10.0
       else -> curReps ?: 10.0
     }
-    WatchKeypadSheet(
+    WatchNumberSheet(
       title = when (field) {
         "weight" -> stringResource(R.string.weight_keypad_title, unit.suffix)
         "distance" -> stringResource(R.string.run_keypad_distance, carrySuffix)
         else -> stringResource(R.string.workout_keypad_reps)
       },
       initialValue = initialVal,
+      range = setValueWheel(field, unit == WeightUnit.LBS, step.bodyweight),
+      format = setValueFormat(field, step.bodyweight),
       allowDecimal = field != "reps",
       allowNegative = field == "weight" && step.bodyweight,
       allowZero = field == "weight" && step.bodyweight,
+      startWithKeypad = keypadFirst,
       onConfirm = { entered ->
         if (draftSetId != step.setId) {
           draftWeightKg = null
@@ -2706,38 +2605,10 @@ private fun EditPreviousSetOverlay(
     selectedId = logged.getOrNull(pos)?.setId
   }
 
-  // Same as the set page: a tap hands the value to the bezel or crown, a second tap types it.
-  fun tapField(field: RotarySetField) {
-    if (keypadFirst || crownField == field) {
-      crownField = null
-      editingField = field.key
-    } else {
-      crownField = field
-    }
-  }
-
-  fun stepDraft(field: RotarySetField, steps: Int) {
-    val current = SetValues(weightKg = curWeightKg, reps = curReps, distanceKm = curDistKm)
-    val next = field.stepIn(current, steps, unit, carryFactor, step.bodyweight) ?: return
-    if (draftSetId != step.setId) {
-      draftWeightKg = null
-      draftReps = null
-      draftDistanceKm = null
-      draftSetId = step.setId
-    }
-    when (field) {
-      RotarySetField.WEIGHT -> draftWeightKg = next.weightKg
-      RotarySetField.REPS -> draftReps = next.reps
-      RotarySetField.DISTANCE -> draftDistanceKm = next.distanceKm
-    }
-    Haptics.click()
-  }
-
   Column(
     modifier = Modifier
       .fillMaxSize()
       .background(Color.Black)
-      .wearRotaryStepper(isCurrentPage = true) { steps -> crownField?.let { stepDraft(it, steps) } }
       .padding(horizontal = 16.dp)
       .padding(top = 28.dp, bottom = 24.dp),
     horizontalAlignment = Alignment.CenterHorizontally
@@ -2804,8 +2675,7 @@ private fun EditPreviousSetOverlay(
           fill = SetTint.Blue.tile,
           showBadge = true,
           modifier = Modifier.weight(1f),
-          selected = crownField == RotarySetField.WEIGHT,
-          onClick = { tapField(RotarySetField.WEIGHT) }
+          onClick = { editingField = "weight" }
         )
       }
       when {
@@ -2829,8 +2699,7 @@ private fun EditPreviousSetOverlay(
             fill = SetTint.Blue.tile,
             showBadge = true,
             modifier = Modifier.weight(1f),
-            selected = crownField == RotarySetField.DISTANCE,
-            onClick = { tapField(RotarySetField.DISTANCE) }
+            onClick = { editingField = "distance" }
           )
         }
         !step.timed -> {
@@ -2841,20 +2710,10 @@ private fun EditPreviousSetOverlay(
             fill = SetTint.Blue.tile,
             showBadge = true,
             modifier = Modifier.weight(1f),
-            selected = crownField == RotarySetField.REPS,
-            onClick = { tapField(RotarySetField.REPS) }
+            onClick = { editingField = "reps" }
           )
         }
       }
-    }
-    if (crownField != null) {
-      Text(
-        text = stringResource(R.string.workout_new_rotary_hint),
-        fontSize = 9.sp,
-        color = SetTint.Grey,
-        maxLines = 1,
-        modifier = Modifier.padding(top = 3.dp)
-      )
     }
 
     Spacer(Modifier.weight(1f))
@@ -3891,6 +3750,20 @@ internal fun formatNumberClean(value: Double?, locale: Locale = Locale.getDefaul
     nf.format(rounded.toInt())
   } else {
     nf.format(value)
+  }
+}
+
+/** How a set value reads on the number wheel: a bodyweight set's weight as "+10", "−20" or BW. */
+@Composable
+internal fun setValueFormat(field: String, bodyweight: Boolean): (Double) -> String {
+  val bwLabel = stringResource(R.string.workout_new_bw_label)
+  return { value ->
+    when {
+      field != "weight" || !bodyweight -> formatNumberClean(value)
+      abs(value) < 1e-6 -> bwLabel
+      value > 0.0 -> "+${formatNumberClean(value)}"
+      else -> "−${formatNumberClean(abs(value))}"
+    }
   }
 }
 

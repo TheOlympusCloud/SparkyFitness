@@ -746,78 +746,41 @@ class WorkoutDomainTest {
 
     // ---- Bezel and crown input ----
 
-    private val yardsPerKm = 1093.6133
-
-    private fun step(
-        field: RotarySetField,
-        values: SetValues,
-        steps: Int,
-        unit: WeightUnit = WeightUnit.KG,
-        carryPerKm: Double = 1000.0,
-        bodyweight: Boolean = false
-    ) = field.stepIn(values, steps, unit, carryPerKm, bodyweight)
-
     @Test
-    fun `reps step by one, start from zero when empty and stop at zero and 200`() {
-        assertEquals(9.0, step(RotarySetField.REPS, SetValues(reps = 8.0), 1)!!.reps!!, 1e-9)
-        assertEquals(5.0, step(RotarySetField.REPS, SetValues(reps = 8.0), -3)!!.reps!!, 1e-9)
-        assertEquals(1.0, step(RotarySetField.REPS, SetValues(), 1)!!.reps!!, 1e-9)
-        assertNull(step(RotarySetField.REPS, SetValues(reps = 0.0), -1))
-        assertNull(step(RotarySetField.REPS, SetValues(), -1))
-        assertNull(step(RotarySetField.REPS, SetValues(reps = 200.0), 1))
-        assertEquals(200.0, step(RotarySetField.REPS, SetValues(reps = 199.0), 5)!!.reps!!, 1e-9)
+    fun `set value wheels keep the Apple Watch crown's steps and limits`() {
+        val kg = setValueWheel("weight", lbs = false, bodyweight = false)
+        assertEquals(WheelRange(0.0, 700.0, 0.5), kg)
+        assertEquals(1401, kg.count)
+        assertEquals(3001, setValueWheel("weight", lbs = true, bodyweight = false).count)
+        val assisted = setValueWheel("weight", lbs = false, bodyweight = true)
+        assertEquals(-700.0, assisted.valueAt(0), 1e-9)
+        assertEquals(2801, assisted.count)
+        assertEquals(WheelRange(0.0, 200.0, 1.0), setValueWheel("reps", lbs = true, bodyweight = true))
+        assertEquals(1001, setValueWheel("distance", lbs = false, bodyweight = false).count)
     }
 
     @Test
-    fun `a step changes only its own field`() {
-        val before = SetValues(weightKg = 60.0, reps = 8.0, durationSec = 30, distanceKm = 0.04)
-        assertEquals(before.copy(reps = 9.0), step(RotarySetField.REPS, before, 1))
-        assertEquals(before.copy(weightKg = 60.5), step(RotarySetField.WEIGHT, before, 1))
+    fun `wheel options land on whole steps without float dust`() {
+        val treadmill = WheelRange(0.05, 100.0, 0.05)
+        assertEquals(2000, treadmill.count)
+        assertEquals(0.15, treadmill.valueAt(2), 0.0)
+        assertEquals(100.0, treadmill.valueAt(treadmill.count - 1), 0.0)
+        val bodyFat = WheelRange(2.0, 65.0, 0.1)
+        assertEquals(631, bodyFat.count)
+        assertEquals(20.7, bodyFat.valueAt(187), 0.0)
     }
 
     @Test
-    fun `weight steps by half a kilo and lands on a whole step`() {
-        assertEquals(60.5, step(RotarySetField.WEIGHT, SetValues(weightKg = 60.0), 1)!!.weightKg!!, 1e-9)
-        assertEquals(58.5, step(RotarySetField.WEIGHT, SetValues(weightKg = 60.0), -3)!!.weightKg!!, 1e-9)
-        // 47.63 kg (105 lb entered on the phone) rounds onto the half-kilo grid on the first click.
-        assertEquals(48.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 47.63), 1)!!.weightKg!!, 1e-9)
-        assertEquals(47.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 47.63), -1)!!.weightKg!!, 1e-9)
-    }
-
-    @Test
-    fun `weight in pounds steps by half a pound of the shown number`() {
-        val hundredLb = 100.0 * WeightRounding.KG_PER_LB
-        val up = step(RotarySetField.WEIGHT, SetValues(weightKg = hundredLb), 1, unit = WeightUnit.LBS)!!
-        assertEquals(100.5, WeightUnit.LBS.displayedFromKg(up.weightKg!!), 1e-9)
-        val down = step(RotarySetField.WEIGHT, SetValues(weightKg = hundredLb), -4, unit = WeightUnit.LBS)!!
-        assertEquals(98.0, WeightUnit.LBS.displayedFromKg(down.weightKg!!), 1e-9)
-    }
-
-    @Test
-    fun `only a bodyweight set's weight goes below zero`() {
-        assertNull(step(RotarySetField.WEIGHT, SetValues(weightKg = 0.0), -1))
-        assertEquals(0.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 0.5), -3)!!.weightKg!!, 1e-9)
-        val assisted = step(RotarySetField.WEIGHT, SetValues(), -2, bodyweight = true)!!
-        assertEquals(-1.0, assisted.weightKg!!, 1e-9)
-    }
-
-    @Test
-    fun `a weight above the cap stays until turned down`() {
-        assertNull(step(RotarySetField.WEIGHT, SetValues(weightKg = 750.0), 1))
-        assertEquals(749.5, step(RotarySetField.WEIGHT, SetValues(weightKg = 750.0), -1)!!.weightKg!!, 1e-9)
-        assertEquals(700.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 699.5), 4)!!.weightKg!!, 1e-9)
-    }
-
-    @Test
-    fun `carry distance steps by 5 m or 5 yd and is stored in km`() {
-        val metres = step(RotarySetField.DISTANCE, SetValues(distanceKm = 0.04), 1)!!
-        assertEquals(0.045, metres.distanceKm!!, 1e-9)
-        val fromEmpty = step(RotarySetField.DISTANCE, SetValues(), 2)!!
-        assertEquals(0.01, fromEmpty.distanceKm!!, 1e-9)
-        val twentyYards = 20.0 / yardsPerKm
-        val yards = step(RotarySetField.DISTANCE, SetValues(distanceKm = twentyYards), 1, carryPerKm = yardsPerKm)!!
-        assertEquals(25.0, yards.distanceKm!! * yardsPerKm, 1e-6)
-        assertNull(step(RotarySetField.DISTANCE, SetValues(distanceKm = 0.0), -1))
+    fun `a value opens on its nearest option, clamped into the range`() {
+        val kg = setValueWheel("weight", lbs = false, bodyweight = false)
+        // 47.63 kg (105 lb typed on the phone) opens on 47.5.
+        assertEquals(47.5, kg.valueAt(kg.indexOf(47.63)), 1e-9)
+        assertEquals(0, kg.indexOf(-3.0))
+        assertEquals(kg.count - 1, kg.indexOf(750.0))
+        val assisted = setValueWheel("weight", lbs = false, bodyweight = true)
+        assertEquals(-1.0, assisted.valueAt(assisted.indexOf(-1.0)), 1e-9)
+        val reps = setValueWheel("reps", lbs = false, bodyweight = false)
+        assertEquals(8.0, reps.valueAt(reps.indexOf(8.0)), 0.0)
     }
 
     @Test
