@@ -453,7 +453,7 @@ describe('WatchSettingsScreen', () => {
     expect(useAppPreferencesStore.getState().watchSetInputStyle).toBe('crown');
   });
 
-  test('on Android (Wear OS), shows New workout view and its sub-options, with set input for the bezel, while hiding iOS-only and Notification Access settings', () => {
+  test('on Android (Wear OS), shows the set input wheel choice, New workout view and its sub-options while hiding iOS-only and Notification Access settings', () => {
     const originalOs = Platform.OS;
     Object.defineProperty(Platform, 'OS', {
       value: 'android',
@@ -475,17 +475,17 @@ describe('WatchSettingsScreen', () => {
       const newWorkoutToggle = screen.getByTestId('watch-new-workout-switch');
       expect(newWorkoutToggle).toBeTruthy();
       expect(screen.queryByText('Countdown sound & haptic')).toBeNull();
-      expect(screen.queryByText('Bezel or crown')).toBeNull();
+
+      // Both Wear OS workout views read the set input choice.
+      expect(prefs().watchSetInputStyle).toBe('crown');
+      fireEvent.press(screen.getByText('Keypad'));
+      expect(prefs().watchSetInputStyle).toBe('keypad');
+      fireEvent.press(screen.getByText('Wheel'));
+      expect(prefs().watchSetInputStyle).toBe('crown');
 
       fireEvent(newWorkoutToggle, 'valueChange', true);
       expect(prefs().watchNewWorkout).toBe(true);
       expect(screen.getByText('Top line')).toBeTruthy();
-      expect(screen.queryByText('Digital Crown')).toBeNull();
-      expect(prefs().watchSetInputStyle).toBe('crown');
-      fireEvent.press(screen.getByText('Keypad'));
-      expect(prefs().watchSetInputStyle).toBe('keypad');
-      fireEvent.press(screen.getByText('Bezel or crown'));
-      expect(prefs().watchSetInputStyle).toBe('crown');
       expect(screen.getByText('Countdown sound & haptic')).toBeTruthy();
       expect(screen.getByTestId('watch-hold-countdown-switch')).toBeTruthy();
 
