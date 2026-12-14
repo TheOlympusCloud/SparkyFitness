@@ -784,6 +784,22 @@ class WorkoutDomainTest {
     }
 
     @Test
+    fun `a wheel never turned keeps a value between steps`() {
+        val pick = WheelPick(setValueWheel("weight", lbs = false, bodyweight = false), 47.63)
+        pick.onSelected(pick.initialIndex)
+        assertEquals(47.63, pick.value(pick.initialIndex), 0.0)
+    }
+
+    @Test
+    fun `a wheel turned away and back gives the option shown`() {
+        val pick = WheelPick(setValueWheel("weight", lbs = false, bodyweight = false), 47.63)
+        pick.onSelected(pick.initialIndex + 1) // 48.0
+        assertEquals(48.0, pick.value(pick.initialIndex + 1), 0.0)
+        pick.onSelected(pick.initialIndex) // back to 47.5
+        assertEquals(47.5, pick.value(pick.initialIndex), 0.0)
+    }
+
+    @Test
     fun `a bezel click is one step whatever its size`() {
         val bezel = RotaryStepAccumulator(lowRes = true)
         assertEquals(1, bezel.steps(96f, 24f))

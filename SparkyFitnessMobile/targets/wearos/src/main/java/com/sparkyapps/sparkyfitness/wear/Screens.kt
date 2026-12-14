@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1807,7 +1808,7 @@ fun WatchKeypadSheet(
 /**
  * Picks a number on a wheel turned by the bezel, the crown or a swipe, like Hevy's weight and reps
  * pickers. The keypad button types an exact value instead, and [startWithKeypad] opens on the
- * keypad. A wheel left where it opened keeps [initialValue], even one that is not on a step.
+ * keypad. A wheel never turned keeps [initialValue], even one that is not on a step ([WheelPick]).
  */
 @Composable
 fun WatchNumberSheet(
@@ -1835,19 +1836,45 @@ fun WatchNumberSheet(
       // Cancel goes back to the wheel the keypad was opened from.
       onCancel = if (startWithKeypad) onCancel else ({ typing = false })
     )
-    return
+  } else {
+    NumberWheel(
+      title = title,
+      initialValue = initialValue,
+      range = range,
+      format = format,
+      onType = { shown ->
+        typedStart = shown
+        typing = true
+      },
+      onConfirm = onConfirm,
+      onCancel = onCancel
+    )
   }
+}
 
-  val initialIndex = remember(range, initialValue) { range.indexOf(initialValue) }
-  val state = rememberPickerState(range.count, initialIndex, shouldRepeatOptions = false)
+/** The wheel half of [WatchNumberSheet]. It enters composition anew each time it is shown. */
+@Composable
+private fun NumberWheel(
+  title: String,
+  initialValue: Double,
+  range: WheelRange,
+  format: (Double) -> String,
+  onType: (Double) -> Unit,
+  onConfirm: (Double) -> Unit,
+  onCancel: () -> Unit
+) {
+  val pick = remember(range, initialValue) { WheelPick(range, initialValue) }
+  val state = rememberPickerState(range.count, pick.initialIndex, shouldRepeatOptions = false)
   val focusRequester = remember { FocusRequester() }
+  // Runs every time the wheel is shown, coming back from the keypad included.
   LaunchedEffect(Unit) {
     try {
       focusRequester.requestFocus()
     } catch (_: Throwable) {}
   }
-  fun picked(): Double =
-    if (state.selectedOptionIndex == initialIndex) initialValue else range.valueAt(state.selectedOptionIndex)
+  LaunchedEffect(state, pick) {
+    snapshotFlow { state.selectedOptionIndex }.collect { pick.onSelected(it) }
+  }
 
   Column(
     modifier = Modifier
@@ -1894,11 +1921,10 @@ fun WatchNumberSheet(
         onCancel()
       }
       WheelSheetButton(Icons.Rounded.Dialpad, stringResource(R.string.number_wheel_type_value), surface, onSurface) {
-        typedStart = picked()
-        typing = true
+        onType(pick.value(state.selectedOptionIndex))
       }
       WheelSheetButton(Icons.Rounded.Check, stringResource(R.string.common_done), SparkyColors.Green, Color.Black) {
-        onConfirm(picked())
+        onConfirm(pick.value(state.selectedOptionIndex))
       }
     }
   }

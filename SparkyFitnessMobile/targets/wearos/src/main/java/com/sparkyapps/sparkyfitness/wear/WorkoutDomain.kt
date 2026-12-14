@@ -57,6 +57,23 @@ data class WheelRange(val min: Double, val max: Double, val step: Double) {
 }
 
 /**
+ * What a wheel opened on [initialValue] gives back. Until it has been turned it gives the value
+ * itself, even one between steps (47.63 opens on 47.5); once turned, even back to where it
+ * opened, it gives the option shown.
+ */
+class WheelPick(private val range: WheelRange, private val initialValue: Double) {
+  val initialIndex: Int = range.indexOf(initialValue)
+  private var turned = false
+
+  fun onSelected(index: Int) {
+    if (index != initialIndex) turned = true
+  }
+
+  fun value(selectedIndex: Int): Double =
+    if (turned || selectedIndex != initialIndex) range.valueAt(selectedIndex) else initialValue
+}
+
+/**
  * The wheel for a set's `weight`, `reps` or `distance` (in the display unit), with the Apple
  * Watch crown's steps and limits (`stepSize` / `maxValue` / `minValue` in `WorkoutView.swift`):
  * 0.5 for weight, one rep, 5 m or yd; a bodyweight set's weight may be an assistance below zero.
