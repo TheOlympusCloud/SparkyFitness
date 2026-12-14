@@ -409,6 +409,7 @@
     <string name="workout_new_field_added">ADDED</string>
     <string name="workout_new_field_assisted">ASSISTED</string>
     <string name="workout_new_field_reps">REPS</string>
+    <string name="workout_new_rotary_hint">Turn to adjust · tap again to type</string>
     <string name="workout_new_field_distance">DISTANCE</string>
     <string name="workout_new_field_hold">HOLD</string>
     <string name="workout_new_field_time">TIME</string>

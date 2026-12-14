@@ -442,6 +442,14 @@ data class WatchContext(
   val effectiveExerciseDoNow: Boolean
     get() = exerciseDoNow == true
 
+  /**
+   * The phone's Set input choice for the new workout view: the keypad opens on the first tap
+   * only when it is `keypad`; otherwise (`crown`, or unset as on the Apple Watch) a tap hands the
+   * value to the bezel or crown and a second tap opens the keypad.
+   */
+  val effectiveSetInputIsKeypad: Boolean
+    get() = setInputStyle == "keypad"
+
   val hasSeed: Boolean
     get() = todayWeightKg != null || lastWeightKg != null
 

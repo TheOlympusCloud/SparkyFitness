@@ -743,4 +743,119 @@ class WorkoutDomainTest {
         // At y = 20 on D = 200 (R = 100): chord inset = 100 - sqrt(3600) = 40; +20 center offset +4 margin = 64.
         assertEquals(44f, wideExtra, 1e-3f)
     }
+
+    // ---- Bezel and crown input ----
+
+    private val yardsPerKm = 1093.6133
+
+    private fun step(
+        field: RotarySetField,
+        values: SetValues,
+        steps: Int,
+        unit: WeightUnit = WeightUnit.KG,
+        carryPerKm: Double = 1000.0,
+        bodyweight: Boolean = false
+    ) = field.stepIn(values, steps, unit, carryPerKm, bodyweight)
+
+    @Test
+    fun `reps step by one, start from zero when empty and stop at zero and 200`() {
+        assertEquals(9.0, step(RotarySetField.REPS, SetValues(reps = 8.0), 1)!!.reps!!, 1e-9)
+        assertEquals(5.0, step(RotarySetField.REPS, SetValues(reps = 8.0), -3)!!.reps!!, 1e-9)
+        assertEquals(1.0, step(RotarySetField.REPS, SetValues(), 1)!!.reps!!, 1e-9)
+        assertNull(step(RotarySetField.REPS, SetValues(reps = 0.0), -1))
+        assertNull(step(RotarySetField.REPS, SetValues(), -1))
+        assertNull(step(RotarySetField.REPS, SetValues(reps = 200.0), 1))
+        assertEquals(200.0, step(RotarySetField.REPS, SetValues(reps = 199.0), 5)!!.reps!!, 1e-9)
+    }
+
+    @Test
+    fun `a step changes only its own field`() {
+        val before = SetValues(weightKg = 60.0, reps = 8.0, durationSec = 30, distanceKm = 0.04)
+        assertEquals(before.copy(reps = 9.0), step(RotarySetField.REPS, before, 1))
+        assertEquals(before.copy(weightKg = 60.5), step(RotarySetField.WEIGHT, before, 1))
+    }
+
+    @Test
+    fun `weight steps by half a kilo and lands on a whole step`() {
+        assertEquals(60.5, step(RotarySetField.WEIGHT, SetValues(weightKg = 60.0), 1)!!.weightKg!!, 1e-9)
+        assertEquals(58.5, step(RotarySetField.WEIGHT, SetValues(weightKg = 60.0), -3)!!.weightKg!!, 1e-9)
+        // 47.63 kg (105 lb entered on the phone) rounds onto the half-kilo grid on the first click.
+        assertEquals(48.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 47.63), 1)!!.weightKg!!, 1e-9)
+        assertEquals(47.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 47.63), -1)!!.weightKg!!, 1e-9)
+    }
+
+    @Test
+    fun `weight in pounds steps by half a pound of the shown number`() {
+        val hundredLb = 100.0 * WeightRounding.KG_PER_LB
+        val up = step(RotarySetField.WEIGHT, SetValues(weightKg = hundredLb), 1, unit = WeightUnit.LBS)!!
+        assertEquals(100.5, WeightUnit.LBS.displayedFromKg(up.weightKg!!), 1e-9)
+        val down = step(RotarySetField.WEIGHT, SetValues(weightKg = hundredLb), -4, unit = WeightUnit.LBS)!!
+        assertEquals(98.0, WeightUnit.LBS.displayedFromKg(down.weightKg!!), 1e-9)
+    }
+
+    @Test
+    fun `only a bodyweight set's weight goes below zero`() {
+        assertNull(step(RotarySetField.WEIGHT, SetValues(weightKg = 0.0), -1))
+        assertEquals(0.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 0.5), -3)!!.weightKg!!, 1e-9)
+        val assisted = step(RotarySetField.WEIGHT, SetValues(), -2, bodyweight = true)!!
+        assertEquals(-1.0, assisted.weightKg!!, 1e-9)
+    }
+
+    @Test
+    fun `a weight above the cap stays until turned down`() {
+        assertNull(step(RotarySetField.WEIGHT, SetValues(weightKg = 750.0), 1))
+        assertEquals(749.5, step(RotarySetField.WEIGHT, SetValues(weightKg = 750.0), -1)!!.weightKg!!, 1e-9)
+        assertEquals(700.0, step(RotarySetField.WEIGHT, SetValues(weightKg = 699.5), 4)!!.weightKg!!, 1e-9)
+    }
+
+    @Test
+    fun `carry distance steps by 5 m or 5 yd and is stored in km`() {
+        val metres = step(RotarySetField.DISTANCE, SetValues(distanceKm = 0.04), 1)!!
+        assertEquals(0.045, metres.distanceKm!!, 1e-9)
+        val fromEmpty = step(RotarySetField.DISTANCE, SetValues(), 2)!!
+        assertEquals(0.01, fromEmpty.distanceKm!!, 1e-9)
+        val twentyYards = 20.0 / yardsPerKm
+        val yards = step(RotarySetField.DISTANCE, SetValues(distanceKm = twentyYards), 1, carryPerKm = yardsPerKm)!!
+        assertEquals(25.0, yards.distanceKm!! * yardsPerKm, 1e-6)
+        assertNull(step(RotarySetField.DISTANCE, SetValues(distanceKm = 0.0), -1))
+    }
+
+    @Test
+    fun `a bezel click is one step whatever its size`() {
+        val bezel = RotaryStepAccumulator(lowRes = true)
+        assertEquals(1, bezel.steps(96f, 24f))
+        assertEquals(1, bezel.steps(3f, 24f))
+        assertEquals(-1, bezel.steps(-180f, 24f))
+        assertEquals(0, bezel.steps(0f, 24f))
+    }
+
+    @Test
+    fun `a crown adds up small turns and starts afresh when turned back`() {
+        val crown = RotaryStepAccumulator(lowRes = false)
+        assertEquals(0, crown.steps(10f, 24f))
+        assertEquals(0, crown.steps(10f, 24f))
+        assertEquals(1, crown.steps(10f, 24f)) // 30 px: one step, 6 px left over
+        assertEquals(2, crown.steps(50f, 24f)) // 56 px: two steps, 8 px left over
+        // The 8 px left over clockwise is dropped, so the first step back needs a full 24 px.
+        assertEquals(0, crown.steps(-20f, 24f))
+        assertEquals(-1, crown.steps(-4f, 24f))
+        crown.steps(12f, 24f)
+        crown.reset()
+        assertEquals(0, crown.steps(12f, 24f))
+    }
+
+    @Test
+    fun `turning up at the top of a list leaves it only after a pause`() {
+        val edge = RotaryTopEdge(pauseMs = 300L)
+        // The first turn up at the top leaves.
+        assertTrue(edge.leavesTop(eventMs = 1_000L, deltaPx = -20f, atTop = true))
+        // A spin still going reaches the top and stops there.
+        assertFalse(edge.leavesTop(eventMs = 2_000L, deltaPx = -20f, atTop = false))
+        assertFalse(edge.leavesTop(eventMs = 2_100L, deltaPx = -20f, atTop = true))
+        assertFalse(edge.leavesTop(eventMs = 2_200L, deltaPx = -20f, atTop = true))
+        // A new turn after a pause leaves.
+        assertTrue(edge.leavesTop(eventMs = 2_600L, deltaPx = -20f, atTop = true))
+        // Turning down never leaves.
+        assertFalse(edge.leavesTop(eventMs = 5_000L, deltaPx = 20f, atTop = true))
+    }
 }

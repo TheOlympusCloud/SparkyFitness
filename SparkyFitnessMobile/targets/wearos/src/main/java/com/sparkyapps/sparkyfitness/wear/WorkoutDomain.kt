@@ -47,6 +47,53 @@ object WeightRounding {
 }
 
 /**
+ * A set value the bezel or crown adjusts in the new workout view, with the Apple Watch's steps
+ * and limits (`stepSize` / `maxValue` / `minValue` in `WorkoutView.swift`): 0.5 of the display
+ * unit for weight, one rep, 5 m or yd of carry distance.
+ */
+enum class RotarySetField(val key: String, private val step: Double) {
+  WEIGHT("weight", 0.5),
+  REPS("reps", 1.0),
+  DISTANCE("distance", 5.0);
+
+  private fun cap(lbs: Boolean): Double = when (this) {
+    WEIGHT -> if (lbs) 1500.0 else 700.0
+    REPS -> 200.0
+    DISTANCE -> 5000.0
+  }
+
+  /**
+   * [values] with this field moved by [steps] (+ clockwise), or null when it cannot move. The
+   * result lands on a whole step of the shown number (weight as the phone rounds it, distance to
+   * a tenth of [carryPerKm] units); a bodyweight set's weight may go below zero (assistance);
+   * a stored number above the cap stays until turned down.
+   */
+  fun stepIn(
+    values: SetValues,
+    steps: Int,
+    unit: WeightUnit,
+    carryPerKm: Double,
+    bodyweight: Boolean
+  ): SetValues? {
+    val shown = when (this) {
+      WEIGHT -> values.weightKg?.let { unit.displayedFromKg(it) }
+      REPS -> values.reps
+      DISTANCE -> values.distanceKm?.let { round(it * carryPerKm * 10.0) / 10.0 }
+    } ?: 0.0
+    val cap = cap(unit == WeightUnit.LBS)
+    val floor = if (this == WEIGHT && bodyweight) -cap else 0.0
+    val wholeSteps = Math.round((shown + steps * step) / step).toDouble()
+    val next = round((wholeSteps * step).coerceIn(floor, max(cap, shown)) * 100.0) / 100.0
+    if (abs(next - shown) < 1e-9) return null
+    return when (this) {
+      WEIGHT -> values.copy(weightKg = unit.toKg(next))
+      REPS -> values.copy(reps = next)
+      DISTANCE -> values.copy(distanceKm = next / carryPerKm)
+    }
+  }
+}
+
+/**
  * Bounded-knapsack plate calculator matching `WatchPlates.swift` and
  * `shared/src/utils/plateCalculator.ts`: finds the fewest plates per side
  * (heaviest first) from the owned inventory, or the nearest loadable weights

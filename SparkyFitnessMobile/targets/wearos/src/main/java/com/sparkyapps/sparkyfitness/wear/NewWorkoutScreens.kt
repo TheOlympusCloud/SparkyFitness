@@ -66,6 +66,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -270,6 +272,13 @@ fun NewActiveWorkoutView(
     }
   }
 
+  // The bezel or crown moves through the pages like the Apple Watch's crown scroll.
+  val pageStep: (Int) -> Unit = { delta ->
+    coroutineScope.launch {
+      pagerState.animateScrollToPage((pagerState.targetPage + delta).coerceIn(0, pageKinds.lastIndex))
+    }
+  }
+
   Box(
     modifier = Modifier
       .fillMaxSize()
@@ -281,26 +290,32 @@ fun NewActiveWorkoutView(
       modifier = Modifier.fillMaxSize()
     ) { pagePos ->
       val kind = pageKinds.getOrElse(pagePos) { NewWorkoutPageKind.SET }
-      val pageActive = isCurrentPage && !anyOverlayOpen && pagerState.currentPage == pagePos
+      // Settled too, so a page takes the bezel back after a swipe that peeked at its neighbour.
+      val pageActive = isCurrentPage && !anyOverlayOpen && pagerState.currentPage == pagePos &&
+        !pagerState.isScrollInProgress
       when (kind) {
         NewWorkoutPageKind.DEMO -> {
           val ex = currentExercise
           if (ex != null && demoImages.isNotEmpty()) {
-            WorkoutDemoPage(
-              name = ex.name,
-              caption = listOfNotNull(ex.equipment, ex.muscle).joinToString(" · "),
-              images = demoImages,
-              animating = pageActive
-            )
+            Box(Modifier.fillMaxSize().wearRotaryStepper(pageActive, ROTARY_PAGE_PIXELS, pageStep)) {
+              WorkoutDemoPage(
+                name = ex.name,
+                caption = listOfNotNull(ex.equipment, ex.muscle).joinToString(" · "),
+                images = demoImages,
+                animating = pageActive
+              )
+            }
           }
         }
         NewWorkoutPageKind.METRICS -> {
-          WorkoutMetricsPage(
-            workoutStore = workoutStore,
-            watchCtx = watchCtx,
-            completedCount = completedIds.size,
-            totalCount = steps.size
-          )
+          Box(Modifier.fillMaxSize().wearRotaryStepper(pageActive, ROTARY_PAGE_PIXELS, pageStep)) {
+            WorkoutMetricsPage(
+              workoutStore = workoutStore,
+              watchCtx = watchCtx,
+              completedCount = completedIds.size,
+              totalCount = steps.size
+            )
+          }
         }
         NewWorkoutPageKind.SET -> {
           NewWorkoutSetScreen(
@@ -311,6 +326,8 @@ fun NewActiveWorkoutView(
             loggedCount = loggedOrder.size,
             setValuesMap = setValuesMap,
             isResting = phase == WorkoutSessionStore.Phase.REST,
+            isPageActive = pageActive,
+            onPageStep = pageStep,
             showsMetrics = topLineMetricsOverride ?: watchCtx.effectiveWorkoutTopLineIsMetrics,
             onToggleTopLine = {
               val cur = topLineMetricsOverride ?: watchCtx.effectiveWorkoutTopLineIsMetrics
@@ -366,6 +383,7 @@ fun NewActiveWorkoutView(
     if (editingPrevious) {
       EditPreviousSetOverlay(
         workoutStore = workoutStore,
+        keypadFirst = watchCtx.effectiveSetInputIsKeypad,
         onClose = { editingPrevious = false }
       )
     }
@@ -751,6 +769,8 @@ private fun NewWorkoutSetScreen(
   loggedCount: Int,
   setValuesMap: Map<String, SetValues>,
   isResting: Boolean,
+  isPageActive: Boolean,
+  onPageStep: (Int) -> Unit,
   showsMetrics: Boolean,
   onToggleTopLine: () -> Unit,
   onOpenList: () -> Unit,
@@ -776,9 +796,51 @@ private fun NewWorkoutSetScreen(
   val isHoldRunning = currentStep != null && holdSetId == currentStep.setId && holdEndsAtMs != null
   val stepTint = currentStep?.supersetRun?.let { SetSupersetPalette.tint(it) } ?: SetTint.Blue
 
+  val tilesShown = currentStep != null && !isResting && !isGetReady && !isHoldRunning
+  val crown = remember(currentStep?.setId) { currentStep?.let { CrownEdit(it.setId) } }
+  DisposableEffect(crown) {
+    onDispose { crown?.end(workoutStore) }
+  }
+  LaunchedEffect(isPageActive, tilesShown) {
+    if (!isPageActive || !tilesShown) crown?.end(workoutStore)
+  }
+  // Each change is kept on the watch; the phone hears the value once the wearer pauses, as the
+  // keypad's edit is sent once, because every edit makes the phone echo the whole workout back.
+  LaunchedEffect(crown, crown?.unsent) {
+    if ((crown?.unsent ?: 0) > 0) {
+      delay(1500L)
+      crown?.send(workoutStore)
+    }
+  }
+  val onTileTap: (RotarySetField) -> Unit = { field ->
+    when {
+      crown == null -> Unit
+      watchCtx.effectiveSetInputIsKeypad -> onEditField(field.key)
+      crown.field == field -> {
+        crown.end(workoutStore)
+        onEditField(field.key)
+      }
+      else -> {
+        crown.end(workoutStore)
+        crown.field = field
+      }
+    }
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
+      .wearRotaryStepper(
+        isCurrentPage = isPageActive,
+        pixelsPerStep = if (crown?.field != null) 24f else ROTARY_PAGE_PIXELS
+      ) { steps ->
+        val field = crown?.field
+        if (crown != null && field != null && currentStep != null) {
+          if (workoutStore.stepSetValue(currentStep, field, steps)) crown.unsent += 1
+        } else {
+          onPageStep(steps)
+        }
+      }
       .padding(horizontal = 16.dp)
       .padding(top = 30.dp, bottom = 24.dp),
     horizontalAlignment = Alignment.CenterHorizontally
@@ -942,7 +1004,8 @@ private fun NewWorkoutSetScreen(
               fill = if (standardTiles) SetTint.Blue.tile else SetTint.Blue.mixed(0.26f),
               showBadge = standardTiles,
               modifier = Modifier.weight(1f),
-              onClick = { onEditField("weight") }
+              selected = crown?.field == RotarySetField.WEIGHT,
+              onClick = { onTileTap(RotarySetField.WEIGHT) }
             )
           }
           when {
@@ -999,7 +1062,8 @@ private fun NewWorkoutSetScreen(
                 fill = SetTint.Blue.mixed(0.26f),
                 showBadge = false,
                 modifier = Modifier.weight(1f),
-                onClick = { onEditField("distance") }
+                selected = crown?.field == RotarySetField.DISTANCE,
+                onClick = { onTileTap(RotarySetField.DISTANCE) }
               )
             }
             else -> {
@@ -1010,10 +1074,20 @@ private fun NewWorkoutSetScreen(
                 fill = if (standardTiles) SetTint.Blue.tile else SetTint.Blue.mixed(0.26f),
                 showBadge = standardTiles,
                 modifier = Modifier.weight(1f),
-                onClick = { onEditField("reps") }
+                selected = crown?.field == RotarySetField.REPS,
+                onClick = { onTileTap(RotarySetField.REPS) }
               )
             }
           }
+        }
+        if (crown?.field != null) {
+          Text(
+            text = stringResource(R.string.workout_new_rotary_hint),
+            fontSize = 9.sp,
+            color = SetTint.Grey,
+            maxLines = 1,
+            modifier = Modifier.padding(top = 3.dp)
+          )
         }
 
         Spacer(Modifier.weight(1f))
@@ -1041,6 +1115,7 @@ private fun NewWorkoutSetScreen(
               .clip(CircleShape)
               .background(if (isCompleted) SetTint.Orange.copy(alpha = 0.22f) else SetTint.Blue.color)
               .clickable {
+                crown?.end(workoutStore)
                 if (isCompleted) {
                   workoutStore.uncompleteStep(currentStep)
                 } else {
@@ -1232,6 +1307,54 @@ private fun WorkoutTopLine(
   }
 }
 
+/**
+ * The set value the bezel or crown is adjusting on the set page, and how many changes the phone
+ * has not heard yet.
+ */
+private class CrownEdit(val setId: String) {
+  var field by mutableStateOf<RotarySetField?>(null)
+  var unsent by mutableIntStateOf(0)
+
+  fun send(store: WorkoutSessionStore) {
+    val f = field ?: return
+    if (unsent == 0) return
+    unsent = 0
+    val values = store.steps.value.firstOrNull { it.setId == setId }?.let { store.valuesFor(it) } ?: return
+    store.setValue(
+      setId = setId,
+      weightKg = values.weightKg.takeIf { f == RotarySetField.WEIGHT },
+      reps = values.reps.takeIf { f == RotarySetField.REPS },
+      distanceKm = values.distanceKm.takeIf { f == RotarySetField.DISTANCE },
+      notifyPhone = true
+    )
+  }
+
+  fun end(store: WorkoutSessionStore) {
+    send(store)
+    field = null
+  }
+}
+
+/** One bezel or crown step of a set value, kept on the watch. False when it cannot move. */
+private fun WorkoutSessionStore.stepSetValue(step: WorkoutStep, field: RotarySetField, steps: Int): Boolean {
+  val next = field.stepIn(
+    values = valuesFor(step),
+    steps = steps,
+    unit = weightUnit,
+    carryPerKm = if (usesMiles) 1093.6133 else 1000.0,
+    bodyweight = step.bodyweight
+  ) ?: return false
+  setValue(
+    setId = step.setId,
+    weightKg = next.weightKg.takeIf { field == RotarySetField.WEIGHT },
+    reps = next.reps.takeIf { field == RotarySetField.REPS },
+    distanceKm = next.distanceKm.takeIf { field == RotarySetField.DISTANCE },
+    notifyPhone = false
+  )
+  Haptics.click()
+  return true
+}
+
 @Composable
 private fun ValueTile(
   label: String,
@@ -1240,6 +1363,8 @@ private fun ValueTile(
   fill: Color,
   showBadge: Boolean,
   modifier: Modifier = Modifier,
+  /** The bezel or crown is adjusting this value. */
+  selected: Boolean = false,
   onClick: () -> Unit
 ) {
   Box(
@@ -1247,6 +1372,8 @@ private fun ValueTile(
       .height(54.dp)
       .clip(RoundedCornerShape(12.dp))
       .background(fill)
+      .then(if (selected) Modifier.border(2.dp, Color.White, RoundedCornerShape(12.dp)) else Modifier)
+      .semantics { this.selected = selected }
       .clickable {
         Haptics.click()
         onClick()
@@ -1899,12 +2026,13 @@ private fun WorkoutMorePage(
 
   ScalingLazyColumn(
     state = listState,
+    rotaryScrollableBehavior = null,
     autoCentering = null,
     verticalArrangement = Arrangement.spacedBy(5.dp),
     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 26.dp, bottom = 30.dp),
     modifier = Modifier
       .fillMaxSize()
-      .wearRotaryScroll(listState, isCurrentPage)
+      .wearRotaryScroll(listState, isCurrentPage, onTurnPastTop = onBackToSet)
   ) {
     item {
       Text(
@@ -2467,6 +2595,7 @@ private fun competitionPlateColor(kg: Double): Color = when {
 @Composable
 private fun EditPreviousSetOverlay(
   workoutStore: WorkoutSessionStore,
+  keypadFirst: Boolean,
   onClose: () -> Unit
 ) {
   val steps by workoutStore.steps.collectAsState()
@@ -2484,6 +2613,7 @@ private fun EditPreviousSetOverlay(
   var draftDistanceKm by remember { mutableStateOf<Double?>(null) }
   var draftSetId by remember { mutableStateOf<String?>(null) }
   var editingField by remember { mutableStateOf<String?>(null) }
+  var crownField by remember(selectedId) { mutableStateOf<RotarySetField?>(null) }
 
   // Reconcile if a set was unlogged externally
   LaunchedEffect(logged) {
@@ -2576,10 +2706,38 @@ private fun EditPreviousSetOverlay(
     selectedId = logged.getOrNull(pos)?.setId
   }
 
+  // Same as the set page: a tap hands the value to the bezel or crown, a second tap types it.
+  fun tapField(field: RotarySetField) {
+    if (keypadFirst || crownField == field) {
+      crownField = null
+      editingField = field.key
+    } else {
+      crownField = field
+    }
+  }
+
+  fun stepDraft(field: RotarySetField, steps: Int) {
+    val current = SetValues(weightKg = curWeightKg, reps = curReps, distanceKm = curDistKm)
+    val next = field.stepIn(current, steps, unit, carryFactor, step.bodyweight) ?: return
+    if (draftSetId != step.setId) {
+      draftWeightKg = null
+      draftReps = null
+      draftDistanceKm = null
+      draftSetId = step.setId
+    }
+    when (field) {
+      RotarySetField.WEIGHT -> draftWeightKg = next.weightKg
+      RotarySetField.REPS -> draftReps = next.reps
+      RotarySetField.DISTANCE -> draftDistanceKm = next.distanceKm
+    }
+    Haptics.click()
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
       .background(Color.Black)
+      .wearRotaryStepper(isCurrentPage = true) { steps -> crownField?.let { stepDraft(it, steps) } }
       .padding(horizontal = 16.dp)
       .padding(top = 28.dp, bottom = 24.dp),
     horizontalAlignment = Alignment.CenterHorizontally
@@ -2646,7 +2804,8 @@ private fun EditPreviousSetOverlay(
           fill = SetTint.Blue.tile,
           showBadge = true,
           modifier = Modifier.weight(1f),
-          onClick = { editingField = "weight" }
+          selected = crownField == RotarySetField.WEIGHT,
+          onClick = { tapField(RotarySetField.WEIGHT) }
         )
       }
       when {
@@ -2670,7 +2829,8 @@ private fun EditPreviousSetOverlay(
             fill = SetTint.Blue.tile,
             showBadge = true,
             modifier = Modifier.weight(1f),
-            onClick = { editingField = "distance" }
+            selected = crownField == RotarySetField.DISTANCE,
+            onClick = { tapField(RotarySetField.DISTANCE) }
           )
         }
         !step.timed -> {
@@ -2681,10 +2841,20 @@ private fun EditPreviousSetOverlay(
             fill = SetTint.Blue.tile,
             showBadge = true,
             modifier = Modifier.weight(1f),
-            onClick = { editingField = "reps" }
+            selected = crownField == RotarySetField.REPS,
+            onClick = { tapField(RotarySetField.REPS) }
           )
         }
       }
+    }
+    if (crownField != null) {
+      Text(
+        text = stringResource(R.string.workout_new_rotary_hint),
+        fontSize = 9.sp,
+        color = SetTint.Grey,
+        maxLines = 1,
+        modifier = Modifier.padding(top = 3.dp)
+      )
     }
 
     Spacer(Modifier.weight(1f))
@@ -2755,6 +2925,7 @@ private fun ExerciseListOverlay(
 
   ScalingLazyColumn(
     state = listState,
+    rotaryScrollableBehavior = null,
     autoCentering = null,
     verticalArrangement = Arrangement.spacedBy(5.dp),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 32.dp, bottom = 36.dp),
@@ -3124,6 +3295,8 @@ fun WorkoutFinishSummaryView(
   var effortIdx by remember(summary.sessionId) { mutableIntStateOf(4) } // starts at 5 (1..10)
   var effortSaved by remember(summary.sessionId) { mutableStateOf(false) }
   var effortSkipped by remember(summary.sessionId) { mutableStateOf(false) }
+  // Tapping the rating gives it the bezel or crown; tapping it again gives it back to the list.
+  var effortCrown by remember(summary.sessionId) { mutableStateOf(false) }
   val effortScores = remember { (1..10).map { it.toDouble() } }
   val allConflicts by workoutStore.directWorkoutConflicts.collectAsState()
   val sessionConflicts = remember(allConflicts, summary.sessionId) {
@@ -3163,13 +3336,14 @@ fun WorkoutFinishSummaryView(
 
   ScalingLazyColumn(
     state = listState,
+    rotaryScrollableBehavior = null,
     autoCentering = null,
     verticalArrangement = Arrangement.spacedBy(4.dp),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 26.dp, bottom = 32.dp),
     modifier = Modifier
       .fillMaxSize()
       .background(Color.Black)
-      .wearRotaryScroll(listState, isCurrentPage = true)
+      .wearRotaryScroll(listState, isCurrentPage = !effortCrown)
   ) {
     item {
       Text(
@@ -3226,7 +3400,27 @@ fun WorkoutFinishSummaryView(
             )
           }
         } else if (!effortSkipped) {
+          // Saved, skipped or scrolled out of view: the list takes the bezel back.
+          DisposableEffect(Unit) {
+            onDispose { effortCrown = false }
+          }
           Row(
+            modifier = Modifier
+              .clip(RoundedCornerShape(10.dp))
+              .then(if (effortCrown) Modifier.border(2.dp, Color.White, RoundedCornerShape(10.dp)) else Modifier)
+              .semantics { selected = effortCrown }
+              .clickable {
+                Haptics.click()
+                effortCrown = !effortCrown
+              }
+              .wearRotaryStepper(isCurrentPage = effortCrown) { steps ->
+                val next = (effortIdx + steps).coerceIn(0, effortScores.lastIndex)
+                if (next != effortIdx) {
+                  effortIdx = next
+                  Haptics.click()
+                }
+              }
+              .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
@@ -3424,6 +3618,7 @@ private fun SetTypeOverlay(
 
   ScalingLazyColumn(
     state = listState,
+    rotaryScrollableBehavior = null,
     autoCentering = null,
     verticalArrangement = Arrangement.spacedBy(5.dp),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 32.dp, bottom = 36.dp),
@@ -3482,6 +3677,7 @@ private fun SwapExerciseOverlay(
 
   ScalingLazyColumn(
     state = listState,
+    rotaryScrollableBehavior = null,
     autoCentering = null,
     verticalArrangement = Arrangement.spacedBy(5.dp),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 32.dp, bottom = 36.dp),
@@ -3539,6 +3735,7 @@ private fun AddExerciseOverlay(
   val listState = rememberScalingLazyListState()
   ScalingLazyColumn(
     state = listState,
+    rotaryScrollableBehavior = null,
     autoCentering = null,
     verticalArrangement = Arrangement.spacedBy(5.dp),
     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 32.dp, bottom = 36.dp),
